@@ -4,12 +4,21 @@ import re
 from groq import Groq
 
 # ─────────────────────────────────────────────
-#  CONFIG  ← paste your key here
+#  CONFIG — reads GROQ_API_KEY from st.secrets
+#  On Streamlit Cloud: Settings → Secrets → GROQ_API_KEY = "gsk_..."
+#  Locally: create .streamlit/secrets.toml → GROQ_API_KEY = "gsk_..."
 # ─────────────────────────────────────────────
-API_KEY = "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"
-MODEL = "llama-3.1-8b-instant"
+import os
 
-client = Groq(api_key=API_KEY)
+MODEL = "llama-3.1-8b-instant"
+MAX_CODE_CHARS = 12_000  # safe limit for llama-3.1-8b-instant context window
+
+def get_api_key() -> str:
+    """Read key from st.secrets, then env variable, then return empty string."""
+    try:
+        return st.secrets["GROQ_API_KEY"]
+    except Exception:
+        return os.environ.get("GROQ_API_KEY", "")
 
 # ─────────────────────────────────────────────
 #  PAGE CONFIG
@@ -322,12 +331,33 @@ st.markdown("""
 # ─────────────────────────────────────────────
 def call_ai(prompt: str) -> str:
     """Send prompt to Groq and return the text response."""
-    response = client.chat.completions.create(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.3,
-    )
-    return response.choices[0].message.content
+    api_key = get_api_key()
+    if not api_key:
+        return (
+            "❌ **API key not found.** "
+            "Add `GROQ_API_KEY` to your Streamlit Secrets "
+            "(Settings → Secrets → `GROQ_API_KEY = \"gsk_...\"`) and reboot the app."
+        )
+    try:
+        groq_client = Groq(api_key=api_key)
+        response = groq_client.chat.completions.create(
+            model=MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.3,
+        )
+        return response.choices[0].message.content
+    except Exception as e:
+        err = str(e)
+        if "401" in err or "authentication" in err.lower() or "invalid_api_key" in err.lower():
+            return "❌ **Invalid API key** — the key was rejected by Groq. Go to console.groq.com, create a new key, and update it in Streamlit Secrets."
+        elif "429" in err or "rate_limit" in err.lower():
+            return "❌ **Rate limit hit** — Groq free tier has low RPM limits. Wait 1 minute and try again, or select fewer features."
+        elif "413" in err or "too large" in err.lower() or "context_length" in err.lower():
+            return "❌ **Code too large** — exceeds the model context window. Try a smaller snippet."
+        elif "404" in err or "model_not_found" in err.lower():
+            return f"❌ **Model not found** — `{MODEL}` may not be available. Check console.groq.com for available models."
+        else:
+            return f"❌ **Groq API error**: {err}"
 
 
 # ─────────────────────────────────────────────
@@ -753,6 +783,18 @@ if generate_clicked:
     if not any([feat_docs, feat_beginner, feat_complexity, feat_tests, feat_refactor, feat_uml]):
         st.warning("⚠️  Please select at least one feature from the sidebar.")
         st.stop()
+    if not get_api_key():
+        st.error(
+            "⚠️ **GROQ_API_KEY not set.** "
+            "Go to your app **Settings → Secrets** and add: `GROQ_API_KEY = \"gsk_your_key_here\"`, then reboot."
+        )
+        st.stop()
+    if len(source_code) > MAX_CODE_CHARS:
+        st.warning(
+            f"⚠️ Code is {len(source_code):,} characters — truncated to {MAX_CODE_CHARS:,} "
+            "to stay within the model context limit."
+        )
+        source_code = source_code[:MAX_CODE_CHARS]
 
     all_outputs: dict = {}
 
